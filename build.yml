@@ -1,0 +1,424 @@
+name: Build Nishboard APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project files
+        run: |
+          set -e
+          mkdir -p /tmp/proj && cd /tmp/proj
+          mkdir -p app
+          cat > app/build.gradle <<'NISHEOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.nishboard.keyboard'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.nishboard.keyboard"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              buildTypes { release { minifyEnabled false } }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          NISHEOF
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'NISHEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:allowBackup="true"
+                  android:icon="@drawable/ic_launcher"
+                  android:roundIcon="@drawable/ic_launcher"
+                  android:label="@string/app_name">
+
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".NishboardService"
+                      android:label="@string/app_name"
+                      android:permission="android.permission.BIND_INPUT_METHOD"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.view.InputMethod" />
+                      </intent-filter>
+                      <meta-data android:name="android.view.im" android:resource="@xml/method" />
+                  </service>
+              </application>
+          </manifest>
+          NISHEOF
+          mkdir -p app/src/main/java/com/nishboard/keyboard
+          cat > app/src/main/java/com/nishboard/keyboard/MainActivity.kt <<'NISHEOF'
+          package com.nishboard.keyboard
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.graphics.Color
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.view.inputmethod.InputMethodManager
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val d = resources.displayMetrics.density
+                  fun dp(v: Int) = (v * d).toInt()
+
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER_HORIZONTAL
+                      setBackgroundColor(Color.parseColor("#EAF2FF"))
+                      setPadding(dp(24), dp(48), dp(24), dp(24))
+                  }
+                  box.addView(ImageView(this).apply {
+                      setImageResource(R.drawable.ic_launcher)
+                      layoutParams = LinearLayout.LayoutParams(dp(96), dp(96))
+                  })
+                  box.addView(TextView(this).apply {
+                      text = "Nishboard"
+                      textSize = 30f
+                      setTextColor(Color.parseColor("#1646C8"))
+                      gravity = Gravity.CENTER
+                      setPadding(0, dp(8), 0, dp(24))
+                  })
+                  box.addView(Button(this).apply {
+                      text = "1. Nishboard chalu koro"
+                      isAllCaps = false
+                      setOnClickListener { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+                  })
+                  box.addView(Button(this).apply {
+                      text = "2. Nishboard select koro"
+                      isAllCaps = false
+                      setOnClickListener {
+                          (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
+                      }
+                  })
+                  box.addView(EditText(this).apply {
+                      hint = "Ekhane test koro…"
+                      textSize = 20f
+                      setPadding(dp(8), dp(24), dp(8), dp(8))
+                  })
+                  setContentView(box)
+              }
+          }
+          NISHEOF
+          mkdir -p app/src/main/java/com/nishboard/keyboard
+          cat > app/src/main/java/com/nishboard/keyboard/NishboardService.kt <<'NISHEOF'
+          package com.nishboard.keyboard
+
+          import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
+          import android.inputmethodservice.InputMethodService
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.KeyEvent
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.Button
+          import android.widget.HorizontalScrollView
+          import android.widget.LinearLayout
+
+          class NishboardService : InputMethodService() {
+
+              private val DECK = Color.parseColor("#1646C8")
+              private val KEY = Color.parseColor("#EAF2FF")
+              private val FN = Color.parseColor("#0E2F8F")
+              private val ACCENT = Color.parseColor("#7DB4FF")
+              private val INK = Color.parseColor("#0A1F44")
+
+              private val langs = listOf("English", "Hinglish", "বাংলা")
+              private var lang = 0
+              private var shift = false
+              private var sym = false
+              private var style = 0
+              private lateinit var root: LinearLayout
+              private val handler = Handler(Looper.getMainLooper())
+
+              private val styleNames = listOf("Normal", "Bold", "Italic", "Serif", "BoldItalic", "Script", "Fraktur", "Mono", "Circled", "SmallCaps")
+              private val bases: List<IntArray?> = listOf(
+                  null,
+                  intArrayOf(0x1D5D4, 0x1D5EE), intArrayOf(0x1D608, 0x1D622), intArrayOf(0x1D400, 0x1D41A),
+                  intArrayOf(0x1D468, 0x1D482), intArrayOf(0x1D4D0, 0x1D4EA), intArrayOf(0x1D56C, 0x1D586),
+                  intArrayOf(0x1D670, 0x1D68A), intArrayOf(0x24B6, 0x24D0), null
+              )
+              private val small = "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡxʏᴢ"
+
+              private val en = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm").map { r -> r.map { it.toString() } }
+              private val bn = listOf(
+                  listOf("অ", "আ", "ই", "ঈ", "উ", "ঊ", "ঋ", "এ", "ঐ", "ও", "ঔ"),
+                  listOf("া", "ি", "ী", "ু", "ূ", "ৃ", "ে", "ৈ", "ো", "ৌ", "্"),
+                  listOf("ক", "খ", "গ", "ঘ", "ঙ", "চ", "ছ", "জ", "ঝ", "ঞ", "ট"),
+                  listOf("ঠ", "ড", "ঢ", "ণ", "ত", "থ", "দ", "ধ", "ন", "প", "ফ"),
+                  listOf("ব", "ভ", "ম", "য", "র", "ল", "শ", "ষ", "স", "হ", "।"),
+                  listOf("ং", "ঃ", "ঁ", "ড়", "ঢ়", "য়", "ৎ", "ক্ষ", "জ্ঞ")
+              )
+              private val chips = listOf(
+                  listOf("Hello", "Thank you", "How are you?", "Good morning"),
+                  listOf("kya hai", "bhai", "nahi", "theek hai", "accha", "chalo", "shukriya", "kaise ho"),
+                  listOf("ধন্যবাদ", "কেমন আছো?", "শুভ সকাল", "ভালোবাসা")
+              )
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun conv(s: String): String {
+                  if (style == 0) return s
+                  val sb = StringBuilder()
+                  for (c in s) {
+                      if (style == 9) {
+                          sb.append(if (c in 'a'..'z') small[c - 'a'] else c)
+                          continue
+                      }
+                      val b = bases[style]!!
+                      when (c) {
+                          in 'A'..'Z' -> sb.appendCodePoint(b[0] + (c - 'A'))
+                          in 'a'..'z' -> sb.appendCodePoint(b[1] + (c - 'a'))
+                          else -> sb.append(c)
+                      }
+                  }
+                  return sb.toString()
+              }
+
+              private fun shape(color: Int, radius: Int) = GradientDrawable().apply {
+                  setColor(color)
+                  cornerRadius = dp(radius).toFloat()
+              }
+
+              private fun makeKey(label: String, weight: Float, fn: Boolean = false, on: Boolean = false, action: () -> Unit): Button =
+                  Button(this).apply {
+                      text = label
+                      isAllCaps = false
+                      textSize = if (fn) 14f else 18f
+                      setTextColor(if (fn && !on) Color.WHITE else INK)
+                      background = shape(if (on) ACCENT else if (fn) FN else KEY, 9)
+                      stateListAnimator = null
+                      minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
+                      setPadding(0, 0, 0, 0)
+                      layoutParams = LinearLayout.LayoutParams(0, dp(40), weight).apply {
+                          setMargins(dp(2), dp(3), dp(2), dp(3))
+                      }
+                      setOnClickListener { action() }
+                  }
+
+              private fun type(s: String) {
+                  currentInputConnection?.commitText(s, 1)
+                  if (shift && !sym) {
+                      shift = false
+                      build()
+                  }
+              }
+
+              private fun del() {
+                  val ic = currentInputConnection ?: return
+                  val sel = ic.getSelectedText(0)
+                  if (!sel.isNullOrEmpty()) {
+                      ic.commitText("", 1)
+                  } else if (!ic.deleteSurroundingTextInCodePoints(1, 0)) {
+                      ic.deleteSurroundingText(1, 0)
+                  }
+              }
+
+              private fun delKey(): Button {
+                  val b = makeKey("⌫", 1.5f, true) {}
+                  val rep = object : Runnable {
+                      override fun run() {
+                          del()
+                          handler.postDelayed(this, 60)
+                      }
+                  }
+                  b.setOnClickListener(null)
+                  b.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> { del(); handler.postDelayed(rep, 400) }
+                          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> handler.removeCallbacks(rep)
+                      }
+                      true
+                  }
+                  return b
+              }
+
+              private fun newRow(): LinearLayout = LinearLayout(this).apply {
+                  orientation = LinearLayout.HORIZONTAL
+                  layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+              }
+
+              private fun chipsRow(): View {
+                  val sv = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+                  val l = LinearLayout(this)
+                  chips[lang].forEach { w ->
+                      l.addView(Button(this).apply {
+                          text = w
+                          isAllCaps = false
+                          textSize = 14f
+                          setTextColor(Color.WHITE)
+                          background = shape(FN, 20)
+                          stateListAnimator = null
+                          minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
+                          setPadding(dp(12), 0, dp(12), 0)
+                          layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+                              setMargins(dp(3), dp(2), dp(3), dp(2))
+                          }
+                          setOnClickListener { currentInputConnection?.commitText(conv(w) + " ", 1) }
+                      })
+                  }
+                  sv.addView(l)
+                  return sv
+              }
+
+              override fun onCreateInputView(): View {
+                  root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(DECK)
+                      setPadding(dp(3), dp(4), dp(3), dp(6))
+                  }
+                  build()
+                  return root
+              }
+
+              private fun build() {
+                  root.removeAllViews()
+                  root.addView(chipsRow())
+
+                  val rows: List<List<String>> = when {
+                      sym -> listOf(
+                          (if (lang == 2) "০১২৩৪৫৬৭৮৯" else "1234567890").map { it.toString() },
+                          "@#\$%&-+()/".map { it.toString() },
+                          "*\"':;!?,.~".map { it.toString() }
+                      )
+                      lang == 2 -> bn
+                      else -> en
+                  }
+
+                  rows.forEachIndexed { i, r ->
+                      val row = newRow()
+                      val latin = !sym && lang != 2
+                      if (latin && i == 2) {
+                          row.addView(makeKey("⇧", 1.5f, true, shift) { shift = !shift; build() })
+                      }
+                      r.forEach { ch ->
+                          val label = when {
+                              !sym && lang == 2 && i == 1 -> "◌$ch"
+                              latin && shift -> ch.uppercase()
+                              else -> ch
+                          }
+                          row.addView(makeKey(label, 1f) {
+                              if (latin) type(conv(if (shift) ch.uppercase() else ch)) else type(ch)
+                          })
+                      }
+                      val last = (sym && i == 2) || (latin && i == 2) || (!sym && lang == 2 && i == rows.lastIndex)
+                      if (last) row.addView(delKey())
+                      root.addView(row)
+                  }
+
+                  val bt = newRow()
+                  bt.addView(makeKey(if (sym) "ABC" else "?123", 1.4f, true) { sym = !sym; build() })
+                  bt.addView(makeKey("🌐", 1f, true) { lang = (lang + 1) % 3; sym = false; build() })
+                  bt.addView(makeKey("Aa", 1f, true) { style = (style + 1) % styleNames.size; build() })
+                  val spaceLabel = langs[lang] + if (style != 0) " · " + styleNames[style] else ""
+                  bt.addView(makeKey(spaceLabel, 4f) { type(" ") })
+                  bt.addView(makeKey(if (lang == 2) "।" else ".", 1f, true) { type(if (lang == 2) "।" else ".") })
+                  bt.addView(makeKey("↵", 1.4f, true) { sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER) })
+                  root.addView(bt)
+              }
+          }
+          NISHEOF
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'NISHEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#1646C8" android:pathData="M0,0h108v108h-108z" />
+              <path android:fillColor="#EAF2FF"
+                  android:pathData="M30,36h48a6,6 0 0 1 6,6v24a6,6 0 0 1 -6,6h-48a6,6 0 0 1 -6,-6v-24a6,6 0 0 1 6,-6z" />
+              <path android:fillColor="#1646C8"
+                  android:pathData="M31,43h8v7h-8z M43,43h8v7h-8z M55,43h8v7h-8z M67,43h8v7h-8z M31,54h8v7h-8z M43,54h8v7h-8z M55,54h8v7h-8z M67,54h8v7h-8z M40,64h28v5h-28z" />
+          </vector>
+          NISHEOF
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/strings.xml <<'NISHEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Nishboard</string>
+          </resources>
+          NISHEOF
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/method.xml <<'NISHEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <input-method xmlns:android="http://schemas.android.com/apk/res/android"
+              android:settingsActivity="com.nishboard.keyboard.MainActivity">
+              <subtype
+                  android:label="Nishboard"
+                  android:imeSubtypeLocale="en_US"
+                  android:imeSubtypeMode="keyboard" />
+          </input-method>
+          NISHEOF
+          cat > build.gradle <<'NISHEOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          NISHEOF
+          cat > gradle.properties <<'NISHEOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          NISHEOF
+          mkdir -p gradle/wrapper
+          cat > gradle/wrapper/gradle-wrapper.properties <<'NISHEOF'
+          distributionBase=GRADLE_USER_HOME
+          distributionPath=wrapper/dists
+          distributionUrl=https\://services.gradle.org/distributions/gradle-8.7-bin.zip
+          zipStoreBase=GRADLE_USER_HOME
+          zipStorePath=wrapper/dists
+          NISHEOF
+          cat > settings.gradle <<'NISHEOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "Nishboard"
+          include ':app'
+          NISHEOF
+      - name: Build APK
+        working-directory: /tmp/proj
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+          gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nishboard-APK
+          path: /tmp/proj/app/build/outputs/apk/debug/app-debug.apk
